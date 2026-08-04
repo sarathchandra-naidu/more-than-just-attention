@@ -74,6 +74,7 @@ class MultiHeadSelfAttention(nn.Module):
     
     
 class MultiHeadCrossAttention(nn.Module):
+    """The class implements MultiHeaded Cross Attention used in 2017 transformer paper by Vasvani et.al"""
     def __init__(self, d_model: int, num_heads: int):
         super().__init__()
         self.d_model = d_model
@@ -89,7 +90,7 @@ class MultiHeadCrossAttention(nn.Module):
         nn.init.xavier_uniform_(self.W_v)
         nn.init.xavier_uniform_(self.W_o)
         
-    def forward(self, encoder_seq: torch.Tensor, decoder_seq: torch.Tensor, mask: Optional[torch.Tensor] = None):
+    def forward(self, encoder_seq: torch.Tensor, decoder_seq: torch.Tensor, src_mask: Optional[torch.Tensor] = None, tgt_mask: Optional[torch.Tensor] = None):
         """
         Args:
             decoder_seq: The target sequence from the decoder (batch_size, dec_seq_len, d_model)
@@ -98,8 +99,17 @@ class MultiHeadCrossAttention(nn.Module):
         Returns:
             A tensor with shape: (batch_shape,  , d_model)
         """
+        
+        assert decoder_seq.shape[0] == encoder_seq.shape[0], "The batch size must be same for both source and target"
         batch_size, dec_seq_len, _ =  decoder_seq.shape
         enc_seq_len = encoder_seq.shape[1]
+                
+        if src_mask is not None:
+            assert src_mask.shape == (batch_size, enc_seq_len), "The shape of source mask should be (batch_seq, encoder_seq_len) "
+            src_mask_new = src_mask.unsqueeze(1).unsqueeze(2)
+        if tgt_mask is not None:
+            assert tgt_mask.shape == (batch_size, dec_seq_len), "The shape of target mask should be (batch_seq, decoder_seq_len)"
+            tgt_mask_new = tgt_mask.unsqueeze(1).unsqueeze(3)
         
         q = decoder_seq @ self.W_q
         k = encoder_seq @ self.W_k
@@ -112,13 +122,18 @@ class MultiHeadCrossAttention(nn.Module):
         attn_scores = torch.matmul(q, k.transpose(2, 3)) # Output shape: (batch_size, num_heads, dec_seq_len, enc_seq_len)
         attn_scaled_scores = attn_scores / math.sqrt(self.head_dim)
         attn_masked_scores = attn_scaled_scores
-        if mask is not None:
-            assert mask.dim() == 3, "The mask must be 3 dimensional with shape: (batch_size, decoder_seq_len, encoder_seq_len)"
-            b, dec_seq_mask_len, enc_seq_mask_len = mask.shape
-            if (b!=batch_size) or (enc_seq_mask_len!=enc_seq_len) or (dec_seq_mask_len!=dec_seq_len):
-                raise Exception("The mask must be 3 dimensional with shape: (batch_size, decoder_seq_len, encoder_seq_len)")
+        
             
-            attn_masked_scores = attn_scaled_scores.masked_fill(mask.unsqueeze(1) == 0, float('-inf'))
+        complete_mask = None
+        if src_mask is not None:
+            complete_mask = src_mask_new
+            if tgt_mask is not None:
+                complete_mask += tgt_mask_new
+        else:
+            if tgt_mask is not None:
+                complete_mask = tgt_mask_new   
+        if complete_mask is not None:    
+            attn_masked_scores = attn_scaled_scores.masked_fill(complete_mask.unsqueeze(1) == 0, float('-inf'))
         
         attn_normalized_scores = torch.softmax(attn_masked_scores, dim=-1) # Output shape: (batch_size, num_heads, dec_seq_len, enc_seq_len)
         attn_output = torch.matmul(attn_normalized_scores, v) # Output shape: (batch_size, num_heads, dec_seq_len, head_dim)
