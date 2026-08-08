@@ -4,6 +4,8 @@ from .Positional_Encodings.base import PositionalEncoding
 from .Attention_variants.Original_self_Attention import MultiHeadSelfAttention, MultiHeadCrossAttention
 from typing import Optional, Literal
 import math
+from . import utils
+
 
 class FFN_Layer(nn.Module):
     """The class implements the feed forward layer as used in 2017 transformer paper by Vasvani et.al"""
@@ -11,22 +13,16 @@ class FFN_Layer(nn.Module):
         super().__init__()
         self.d_model = d_model
         self.d_ff = d_ff
-        self.W_1 = nn.Parameter(torch.empty((d_model, d_ff)))
-        self.b_1 = nn.Parameter(torch.empty((d_ff,)))
-        self.W_2 = nn.Parameter(torch.empty((d_ff, d_model)))
-        self.b_2 = nn.Parameter(torch.empty((d_model,)))
+        self.W_1 = utils.Linear(d_model, d_ff, "xavier_uniform", bias=True)
+        self.W_2 = utils.Linear(d_ff, d_model, "xavier_uniform", bias=True)
         
-        nn.init.xavier_uniform_(self.W_1)
-        nn.init.zeros_(self.b_1)
-        nn.init.xavier_uniform_(self.W_2)
-        nn.init.zeros_(self.b_2)        
         
     def forward(self, x: torch.Tensor):
         batch, seq_len, _ = x.shape
         
-        layer1_out_linear = x @ self.W_1 + self.b_1
+        layer1_out_linear = self.W_1(x)
         layer1_out = torch.max(0, layer1_out_linear)
-        layer2_out = layer1_out @ self.W_2 + self.b_2
+        layer2_out = self.W_2(layer1_out)
         return layer2_out
              
     
@@ -64,12 +60,12 @@ class TransformerEncoderLayer(nn.Module):
         batch, seq_len, _  = x.shape
         
         attn_out = self.multiheaded_attention(x, mask)
-        attn_normalized_out = self.layer_normalization(attn_out)
-        attn_sublayer_out = x + attn_normalized_out
+        attn_residual_added = x + attn_out
+        attn_sublayer_out = self.layer_normalization(attn_residual_added)
         
         ffn_out = self.ffn(attn_sublayer_out)
-        ffn_normalized_out = self.layer_normalization(ffn_out)
-        ffn_sublayer_out = attn_sublayer_out + ffn_normalized_out
+        ffn_residual_added = attn_sublayer_out + ffn_out
+        ffn_sublayer_out = self.layer_normalization(ffn_residual_added)
         return ffn_sublayer_out
                
         
@@ -114,16 +110,16 @@ class TransformerDecoderLayer(nn.Module):
     def forward(self, encoder_seq: torch.Tensor, decoder_seq: torch.Tensor, src_mask: Optional[torch.Tensor] = None, tgt_mask: Optional[torch.Tensor] = None):
          
         causal_attn = self.causal_attention(decoder_seq, tgt_mask)
-        causal_attn_normalized = self.layer_normalization(causal_attn)
-        causal_attn_sublayer_out = decoder_seq + causal_attn_normalized
+        causal_attn_residual_added = decoder_seq + causal_attn
+        causal_attn_sublayer_out = self.layer_normalization(causal_attn_residual_added)
         
-        cross_attn = self.cross_attention(encoder_seq, causal_attn_sublayer_out, src_mask, tgt_mask)
-        cross_attn_normalized = self.layer_normalization(cross_attn)
-        cross_attn_sublayer_out = causal_attn_sublayer_out + cross_attn_normalized
+        cross_attn = self.cross_attention(encoder_seq, causal_attn_sublayer_out, src_mask)
+        cross_attn_residual_added = causal_attn_sublayer_out + cross_attn
+        cross_attn_sublayer_out = self.layer_normalization(cross_attn_residual_added)
         
         ffn_out = self.ffn(cross_attn_sublayer_out)
-        ffn_normalized = self.layer_normalization(ffn_out)
-        ffn_sublayer_out = ffn_normalized + cross_attn_sublayer_out
+        ffn_residual_added = cross_attn_sublayer_out + ffn_out
+        ffn_sublayer_out = self.layer_normalization(ffn_residual_added) 
         
         return ffn_sublayer_out
      
@@ -169,10 +165,8 @@ class Transformer(nn.Module):
         self.encoder = Encoder(num_layers, num_heads, d_model, d_ff)
         self.decoder = Decoder(vocab_size, num_layers, num_heads, d_model, d_ff)
         
-        self.W_o = nn.Parameter(torch.empty((d_model, vocab_size)))
-        self.b_o = nn.Parameter(torch.empty((vocab_size,)))
-        nn.init.xavier_uniform_(self.W_o)
-        nn.init.zeros_(self.b_o)
+        self.W_o = utils.Linear(d_model, vocab_size, "xavier_uniform", bias=True)
+        
         
     def make_pad_mask(self, seq: torch.Tensor):
         """
