@@ -7,6 +7,7 @@ import math
 
 class Dropout(nn.Module):
     def __init__(self, p: Optional[float] = 0.5):
+        super().__init__()
         if p<0 or p>=1:
             raise ValueError("The prob value must be between o and 1")
         self.p = p
@@ -51,5 +52,23 @@ class Linear(nn.Module):
                 raise NotImplementedError("The he initialization is not implemented")
         
 
+class LayerNormalization(nn.Module):
+    """The class impelements Layer Normalization"""
+    def __init__(self, d_model:int, eps:Optional[float]=1e-6, bias: Optional[bool] = True):
+        super().__init__()
+        self.d_model = d_model
+        self.eps=eps
+        self.gamma = nn.Parameter(torch.ones(d_model))
+        self.bias=bias
+        if bias:
+            self.beta = nn.Parameter(torch.zeros(d_model))
         
+        
+    def forward(self, x: torch.Tensor):
+        var_, mean_ = torch.var_mean(x, dim=-1, keepdim=True, correction=0)
+        res = (x - mean_)/torch.sqrt(var_ + self.eps)
+        res = self.gamma * res
+        if self.bias:
+            res = res+self.beta
+        return res
    

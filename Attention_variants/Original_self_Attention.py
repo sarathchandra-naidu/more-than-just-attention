@@ -10,18 +10,20 @@ class MultiHeadSelfAttention(nn.Module):
     The class implements Multiheaded self Attention as used in 2017 transformer paper by Vasvani et.al
     """
     
-    def __init__(self, d_model: int,  num_heads: int, attention_type: Literal["causal", "bidirectional"] = "bidirectional",):
+    def __init__(self, d_model: int,  num_heads: int, attention_type: Literal["causal", "bidirectional"] = "bidirectional", dropout_prob: Optional[float]= 0.1):
         super().__init__()
         assert d_model % num_heads == 0, "d_model must be divisible by num_heads"
         self.attention_type = attention_type
         self.head_dim = d_model // num_heads
         self.d_model = d_model
         self.num_heads = num_heads
+        self.dropout_prob = dropout_prob
+        
         self.W_q = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
         self.W_k = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
         self.W_v = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
         self.W_o = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
-        
+        self.dropout = utils.Dropout(dropout_prob)
 
     def forward(self, seq: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         """
@@ -60,12 +62,13 @@ class MultiHeadSelfAttention(nn.Module):
         
         causal_mask = None
         if self.attention_type=="causal":
-            causal_mask = torch.ones((seq_len, seq_len), dtype=torch.int)
+            causal_mask = torch.ones((seq_len, seq_len), dtype=torch.int, device=device)
             causal_mask= 1 - torch.triu(causal_mask, diagonal=1)
             attn_masked_scores = attn_masked_scores.masked_fill(causal_mask == 0, float('-inf'))
         
         attn_normalized_scores = torch.softmax(attn_masked_scores, dim=-1)
-        attn_output = torch.matmul(attn_normalized_scores, v)
+        attn_normalized_dropout_out = self.dropout(attn_normalized_scores)
+        attn_output = torch.matmul(attn_normalized_dropout_out, v)
         attn_concat = attn_output.transpose(1, 2).contiguous().view(batch_size, seq_len, self.d_model)
         
         result = self.W_o(attn_concat)
@@ -74,15 +77,18 @@ class MultiHeadSelfAttention(nn.Module):
     
 class MultiHeadCrossAttention(nn.Module):
     """The class implements MultiHeaded Cross Attention used in 2017 transformer paper by Vasvani et.al"""
-    def __init__(self, d_model: int, num_heads: int):
+    def __init__(self, d_model: int, num_heads: int, dropout_prob: Optional[float]= 0.1):
         super().__init__()
         self.d_model = d_model
         self.num_heads = num_heads
         self.head_dim = d_model // num_heads
+        self.dropout_prob = dropout_prob
+        
         self.W_q = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
         self.W_k = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
         self.W_v = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
         self.W_o = utils.Linear(d_model, d_model, "xavier_uniform", bias=False)
+        self.dropout = utils.Dropout(dropout_prob)
         
     def forward(self, encoder_seq: torch.Tensor, decoder_seq: torch.Tensor, src_mask: Optional[torch.Tensor] = None):
         """
@@ -111,13 +117,14 @@ class MultiHeadCrossAttention(nn.Module):
         attn_masked_scores = attn_scaled_scores
         
             
-        padding_mask = None
         if src_mask is not None:
             assert src_mask.shape == (batch_size, enc_seq_len), "The shape of source mask should be (batch_seq, encoder_seq_len) "
-            attn_masked_scores = attn_scaled_scores.masked_fill(src_mask.unsqueeze(1) == 0, float('-inf'))
+            padding_mask = src_mask.unsqueeze(1).unsqueeze(1) #Output shape: (batch_size, 1, 1, seq_len)
+            attn_masked_scores = attn_scaled_scores.masked_fill(padding_mask == 0, float('-inf'))
         
         attn_normalized_scores = torch.softmax(attn_masked_scores, dim=-1) # Output shape: (batch_size, num_heads, dec_seq_len, enc_seq_len)
-        attn_output = torch.matmul(attn_normalized_scores, v) # Output shape: (batch_size, num_heads, dec_seq_len, head_dim)
+        attn_normalized_dropout_out = self.dropout(attn_normalized_scores)
+        attn_output = torch.matmul(attn_normalized_dropout_out, v) # Output shape: (batch_size, num_heads, dec_seq_len, head_dim)
         attn_concat = attn_output.transpose(1, 2).contiguous().view(batch_size, dec_seq_len, self.d_model)
         
         result = self.W_o(attn_concat)  # Output shape: (batch_size, dec_seq_len, head_dim)
